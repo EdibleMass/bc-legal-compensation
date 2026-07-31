@@ -1,206 +1,543 @@
-import { CROWN_COUNSEL_GRID, LSB_GRID, BIG_LAW_BASE, BIG_LAW_BONUS, BIG_LAW_PARTNER_GROWTH } from '../constants';
+import {
+  CROWN_COUNSEL_GRID,
+  LEGAL_COUNSEL_GRID,
+  LEGAL_COUNSEL_ADD_TO_PAY,
+  BIG_LAW_BASE,
+  BIG_LAW_BONUS,
+  BIG_LAW_PARTNER_GROWTH,
+  type Level,
+  type SalaryGrid,
+} from '../data/salaryGrids';
+import {
+  calculateTax,
+  calculatePayrollContributions,
+  retirementTaxRate,
+  REGISTERED_LIMITS,
+} from './tax';
+import {
+  calculatePension,
+  pensionAdjustment,
+  MEMBER_CONTRIBUTION_RATE,
+  type PensionResult,
+} from './pension';
 
-// Module A: BC & Federal Tax Calculator
-export function calculateTax(grossIncome: number): number {
-  // Federal 2024 brackets approx
-  let fedTax = 0;
-  if (grossIncome > 246752) fedTax += (grossIncome - 246752) * 0.33 + 58196;
-  else if (grossIncome > 173205) fedTax += (grossIncome - 173205) * 0.29 + 36868;
-  else if (grossIncome > 111733) fedTax += (grossIncome - 111733) * 0.26 + 20885;
-  else if (grossIncome > 55867) fedTax += (grossIncome - 55867) * 0.205 + 8373;
-  else fedTax += grossIncome * 0.15;
+/**
+ * All figures are in constant (real) dollars. The salary grids are flat because
+ * they are stated in today's dollars, and the market return input is a real,
+ * post-inflation return. Nothing here is a nominal projection.
+ */
 
-  // BC 2024 brackets approx
-  let bcTax = 0;
-  if (grossIncome > 252752) bcTax += (grossIncome - 252752) * 0.205 + 32800;
-  else if (grossIncome > 181232) bcTax += (grossIncome - 181232) * 0.168 + 20785;
-  else if (grossIncome > 138683) bcTax += (grossIncome - 138683) * 0.147 + 14530;
-  else if (grossIncome > 114971) bcTax += (grossIncome - 114971) * 0.1229 + 11616;
-  else if (grossIncome > 95812) bcTax += (grossIncome - 95812) * 0.105 + 9605;
-  else if (grossIncome > 47937) bcTax += (grossIncome - 47937) * 0.077 + 2424;
-  else bcTax += grossIncome * 0.0506;
+export const SAFE_WITHDRAWAL_RATE = 0.04;
+export const DEFAULT_RETIREMENT_YEARS = 25;
 
-  // Cap top marginal rate at 53.5%
-  const totalTax = fedTax + bcTax;
-  const maxTax = grossIncome * 0.535; // Rough cap
-  return Math.min(totalTax, maxTax);
+// ---------------------------------------------------------------------------
+// Salary paths
+// ---------------------------------------------------------------------------
+
+/**
+ * Walk a published grid by year of call. Levels 1 and 2 are tied to year of
+ * call; the higher levels are step grids entered after year 11, one step per
+ * year, holding at the top step. `ceiling` is the highest level this lawyer is
+ * assumed to reach.
+ */
+export function getGridSalary(grid: SalaryGrid, year: number, ceiling: Level): number {
+  if (year <= 5) return grid.L1[Math.min(year, grid.L1.length) - 1];
+  if (ceiling === 'L1') return grid.L1[grid.L1.length - 1];
+
+  if (year <= 11) return grid.L2[Math.min(year - 5, grid.L2.length) - 1];
+  if (ceiling === 'L2') return grid.L2[grid.L2.length - 1];
+
+  const steps = grid[ceiling];
+  const stepIndex = Math.min(year - 12, steps.length - 1);
+  return steps[stepIndex];
 }
 
-// Module B: The PSPP Pension Generator
-export function calculatePension(yearsWorked: number, highest5YearAvg: number): number {
-  return yearsWorked * 0.0185 * highest5YearAvg;
+export function getCrownSalary(year: number, ceiling: Level): number {
+  return getGridSalary(CROWN_COUNSEL_GRID, year, ceiling);
 }
 
-// Module C: The Big Law Equalizer
-export function calculateNestEggTarget(annualPension: number): number {
-  return annualPension * 25; // 4% safe withdrawal rule
+/** Legal counsel salary including the 7% biweekly add to pay. */
+export function getLegalCounselSalary(year: number, ceiling: Level): number {
+  return getGridSalary(LEGAL_COUNSEL_GRID, year, ceiling) * (1 + LEGAL_COUNSEL_ADD_TO_PAY);
 }
 
-export function getCrownSalary(year: number, ceiling: string): number {
-  if (year <= 5) return CROWN_COUNSEL_GRID.L1[year - 1];
-  if (year <= 11) return CROWN_COUNSEL_GRID.L2[year - 6];
-  
-  if (ceiling === 'L2') return CROWN_COUNSEL_GRID.L2[5];
-  if (ceiling === 'L3' || ceiling === 'L3B') return CROWN_COUNSEL_GRID.L3[0];
-  if (ceiling === 'L4') return CROWN_COUNSEL_GRID.L4[0];
-  
-  return CROWN_COUNSEL_GRID.L2[5];
+/** Total associate compensation (base + bonus) in a given year. */
+export function getAssociateComp(year: number): number {
+  const index = Math.min(year, BIG_LAW_BASE.length) - 1;
+  return BIG_LAW_BASE[index] * (1 + BIG_LAW_BONUS[index]);
 }
 
-export function getLSBSalary(year: number, ceiling: string): number {
-  if (year <= 5) return LSB_GRID.L1[year - 1];
-  if (year <= 11) return LSB_GRID.L2[year - 6];
+/** Top of the associate scale: what a lawyer who never makes partner earns. */
+export const ASSOCIATE_PLATEAU = getAssociateComp(BIG_LAW_BASE.length);
 
-  if (ceiling === 'L2') return LSB_GRID.L2[5];
-  
-  const yearsAfter11 = year - 11;
-  if (ceiling === 'L3') {
-    return LSB_GRID.L3[Math.min(yearsAfter11 - 1, LSB_GRID.L3.length - 1)];
-  }
-  if (ceiling === 'L3B') {
-    return LSB_GRID.L3B[Math.min(yearsAfter11 - 1, LSB_GRID.L3B.length - 1)];
-  }
-  if (ceiling === 'L4') {
-    return LSB_GRID.L4[Math.min(yearsAfter11 - 1, LSB_GRID.L4.length - 1)];
-  }
-  
-  return LSB_GRID.L2[5];
+export function getBigLawSalary(
+  year: number,
+  partnerTarget: number,
+  partnerYear: number,
+  makesPartner: boolean,
+): number {
+  if (!makesPartner || year < partnerYear) return getAssociateComp(year);
+  const yearsAsPartner = year - partnerYear;
+  return partnerTarget * Math.pow(1 + BIG_LAW_PARTNER_GROWTH, yearsAsPartner);
 }
 
-export function getBigLawSalary(year: number, partnerTarget: number, partnerYear: number): number {
-  if (year < partnerYear) {
-    const index = Math.min(year - 1, BIG_LAW_BASE.length - 1);
-    const base = BIG_LAW_BASE[index];
-    const bonus = BIG_LAW_BONUS[index];
-    return base * (1 + bonus);
-  }
-  
-  const yearsAsPartner = year - partnerYear + 1;
-  return partnerTarget * Math.pow(1 + BIG_LAW_PARTNER_GROWTH, yearsAsPartner - 1);
+// ---------------------------------------------------------------------------
+// Savings: registered account allocation
+// ---------------------------------------------------------------------------
+
+interface Accounts {
+  rrsp: number;
+  tfsa: number;
+  taxable: number;
 }
 
-export function generateData(years: number, ceiling: string, bigLawSavingsRate: number, marketReturn: number, partnerTarget: number, partnerYear: number, sanityTaxAmount: number = 0, sanityTaxType: 'fixed' | 'percentage' = 'fixed') {
-  const data = [];
-  let bigLawPortfolio = 0;
-  
-  let crownHighest5: number[] = [];
-  let lsbHighest5: number[] = [];
+const emptyAccounts = (): Accounts => ({ rrsp: 0, tfsa: 0, taxable: 0 });
 
-  let totalCrownNet = 0;
-  let totalLsbNet = 0;
-  let totalBlNet = 0;
-  let totalBlSaved = 0;
-  let runningSanityTax = 0;
+/**
+ * Big Law's portfolio used to behave like an infinite TFSA: no deduction going
+ * in, no tax on growth, no tax coming out. That understated Big Law on the way
+ * in and overstated it on the way out, in unknown net proportion. Savings are
+ * now allocated to real account types with real tax treatment:
+ *
+ *   RRSP  - deductible on the way in, taxed on withdrawal, room is 18% of
+ *           salary capped at the annual dollar limit and reduced by the pension
+ *           adjustment (which is why the pensioned paths get almost none).
+ *   TFSA  - no deduction, no tax on growth or withdrawal, $7,000/yr of room.
+ *   Other - no deduction, growth taxed annually, withdrawals treated as
+ *           tax-free (an approximation: it ignores accrued capital gains, which
+ *           slightly favours the non-registered account).
+ */
+function allocateSavings(
+  amount: number,
+  rrspRoom: number,
+  tfsaRoom: number,
+): { rrsp: number; tfsa: number; taxable: number } {
+  const rrsp = Math.max(0, Math.min(amount, rrspRoom));
+  const tfsa = Math.max(0, Math.min(amount - rrsp, tfsaRoom));
+  const taxable = Math.max(0, amount - rrsp - tfsa);
+  return { rrsp, tfsa, taxable };
+}
 
-  for (let y = 1; y <= years; y++) {
-    const crownGross = getCrownSalary(y, ceiling);
-    const lsbGross = getLSBSalary(y, ceiling);
-    const blGross = getBigLawSalary(y, partnerTarget, partnerYear);
+function growAccounts(accounts: Accounts, realReturn: number, taxableDrag: number): void {
+  accounts.rrsp *= 1 + realReturn;
+  accounts.tfsa *= 1 + realReturn;
+  accounts.taxable *= 1 + realReturn * (1 - taxableDrag);
+}
 
-    crownHighest5.push(crownGross);
-    if (crownHighest5.length > 5) crownHighest5.shift();
-    
-    lsbHighest5.push(lsbGross);
-    if (lsbHighest5.length > 5) lsbHighest5.shift();
+// ---------------------------------------------------------------------------
+// Per-path simulation
+// ---------------------------------------------------------------------------
 
-    const crownPensionContrib = crownGross * 0.085;
-    const crownTaxable = crownGross - crownPensionContrib;
-    const crownTax = calculateTax(crownTaxable);
-    const crownNet = crownTaxable - crownTax;
+export interface PathYear {
+  year: number;
+  gross: number;
+  pensionContribution: number;
+  cppEi: number;
+  tax: number;
+  /** Cash left after tax, payroll and pension contributions, before saving. */
+  netCash: number;
+  /** Amount saved this year, including any RRSP refund reinvested. */
+  saved: number;
+  /** Cash actually available to spend. */
+  spendable: number;
+  portfolio: number;
+  cumulativeNetCash: number;
+  cumulativeSaved: number;
+}
 
-    const lsbPensionContrib = lsbGross * 0.085;
-    const lsbTaxable = lsbGross - lsbPensionContrib;
-    const lsbTax = calculateTax(lsbTaxable);
-    const lsbNet = lsbTaxable - lsbTax;
+interface PathParams {
+  years: number;
+  salaryFor: (year: number) => number;
+  hasPension: boolean;
+  savingsRate: number;
+  realReturn: number;
+  taxableDrag: number;
+}
 
-    const blTax = calculateTax(blGross);
-    const blNet = blGross - blTax;
-    const blSaved = blNet * bigLawSavingsRate;
-    
-    bigLawPortfolio = bigLawPortfolio * (1 + marketReturn) + blSaved;
+interface PathResult {
+  yearly: PathYear[];
+  accounts: Accounts;
+  salaryHistory: number[];
+  totalNetCash: number;
+  totalSaved: number;
+  totalTax: number;
+}
 
-    totalCrownNet += crownNet;
-    totalLsbNet += lsbNet;
-    totalBlNet += blNet;
-    totalBlSaved += blSaved;
+function simulatePath(params: PathParams): PathResult {
+  const { years, salaryFor, hasPension, savingsRate, realReturn, taxableDrag } = params;
 
-    const currentCrownAvg5 = crownHighest5.reduce((a, b) => a + b, 0) / crownHighest5.length;
-    const currentLsbAvg5 = lsbHighest5.reduce((a, b) => a + b, 0) / lsbHighest5.length;
+  const accounts = emptyAccounts();
+  const yearly: PathYear[] = [];
+  const salaryHistory: number[] = [];
 
-    const currentCrownPension = calculatePension(y, currentCrownAvg5);
-    const currentLsbPension = calculatePension(y, currentLsbAvg5);
+  let totalNetCash = 0;
+  let totalSaved = 0;
+  let totalTax = 0;
 
-    const crownLifetimeValue = totalCrownNet + (currentCrownPension * 25);
-    const lsbLifetimeValue = totalLsbNet + (currentLsbPension * 25);
-    
-    const yearlySanityTax = sanityTaxType === 'percentage' ? blGross * (sanityTaxAmount / 100) : sanityTaxAmount;
-    runningSanityTax += yearlySanityTax;
-    
-    const cumulativeSanityTax = runningSanityTax;
-    const blLifetimeValue = totalBlNet + (bigLawPortfolio - totalBlSaved) - cumulativeSanityTax;
+  for (let year = 1; year <= years; year++) {
+    const gross = salaryFor(year);
+    salaryHistory.push(gross);
 
-    data.push({
-      year: y,
-      crownGross,
-      lsbGross,
-      blGross,
-      crownPensionContrib,
-      lsbPensionContrib,
-      crownTax,
-      lsbTax,
-      blTax,
-      crownNet,
-      lsbNet,
-      blNet,
-      bigLawPortfolio,
-      blSaved,
-      totalCrownNet,
-      totalLsbNet,
-      totalBlNet,
-      totalBlSaved,
-      currentCrownPension,
-      currentLsbPension,
-      crownLifetimeValue,
-      lsbLifetimeValue,
-      blLifetimeValue,
-      cumulativeSanityTax
+    const pensionContribution = hasPension ? gross * MEMBER_CONTRIBUTION_RATE : 0;
+    const payroll = calculatePayrollContributions(gross);
+
+    // Tax before any RRSP deduction, used to size the savings pot.
+    const taxBeforeRrsp = calculateTax({
+      grossSalary: gross,
+      pensionContribution,
+      payroll,
+    }).total;
+
+    const netBeforeRrsp = gross - pensionContribution - payroll.total - taxBeforeRrsp;
+    const intendedSavings = Math.max(0, netBeforeRrsp * savingsRate);
+
+    // RRSP room is 18% of salary up to the dollar limit, less the pension
+    // adjustment. A PSPP member's PA consumes almost all of it.
+    const pa = hasPension ? pensionAdjustment(gross) : 0;
+    const rrspRoom = Math.max(
+      0,
+      Math.min(gross * REGISTERED_LIMITS.rrspEarnedIncomeRate, REGISTERED_LIMITS.rrspDollarLimit) -
+        pa,
+    );
+
+    const first = allocateSavings(intendedSavings, rrspRoom, REGISTERED_LIMITS.tfsaAnnualLimit);
+
+    // The RRSP deduction generates a refund. Treat it the way someone actually
+    // running this strategy would: reinvest it, into whatever room is left.
+    const taxAfterRrsp = calculateTax({
+      grossSalary: gross,
+      pensionContribution,
+      rrspDeduction: first.rrsp,
+      payroll,
+    }).total;
+    const refund = Math.max(0, taxBeforeRrsp - taxAfterRrsp);
+
+    const refundAlloc = allocateSavings(
+      refund,
+      Math.max(0, rrspRoom - first.rrsp),
+      Math.max(0, REGISTERED_LIMITS.tfsaAnnualLimit - first.tfsa),
+    );
+
+    growAccounts(accounts, realReturn, taxableDrag);
+    accounts.rrsp += first.rrsp + refundAlloc.rrsp;
+    accounts.tfsa += first.tfsa + refundAlloc.tfsa;
+    accounts.taxable += first.taxable + refundAlloc.taxable;
+
+    const saved = intendedSavings + refund;
+    const netCash = gross - pensionContribution - payroll.total - taxAfterRrsp;
+
+    totalNetCash += netCash;
+    totalSaved += saved;
+    totalTax += taxAfterRrsp;
+
+    yearly.push({
+      year,
+      gross,
+      pensionContribution,
+      cppEi: payroll.total,
+      tax: taxAfterRrsp,
+      netCash,
+      saved,
+      spendable: netCash - saved,
+      portfolio: accounts.rrsp + accounts.tfsa + accounts.taxable,
+      cumulativeNetCash: totalNetCash,
+      cumulativeSaved: totalSaved,
     });
   }
 
-  const crownAvg5 = crownHighest5.reduce((a, b) => a + b, 0) / crownHighest5.length;
-  const lsbAvg5 = lsbHighest5.reduce((a, b) => a + b, 0) / lsbHighest5.length;
+  return { yearly, accounts, salaryHistory, totalNetCash, totalSaved, totalTax };
+}
 
-  const crownPension = calculatePension(years, crownAvg5);
-  const lsbPension = calculatePension(years, lsbAvg5);
+// ---------------------------------------------------------------------------
+// Retirement outcome
+// ---------------------------------------------------------------------------
 
-  const crownNestEgg = calculateNestEggTarget(crownPension);
-  const lsbNestEgg = calculateNestEggTarget(lsbPension);
+export interface RetirementOutcome {
+  /** Pre-tax portfolio balance. */
+  portfolio: number;
+  accounts: Accounts;
+  /** Annual DB pension, real, averaged over retirement. 0 for Big Law. */
+  pensionIncome: number;
+  /** Gross annual retirement income from all sources. */
+  grossIncome: number;
+  /** After-tax annual retirement income. This is the comparable number. */
+  afterTaxIncome: number;
+  /** Portfolio value after netting out embedded tax on registered money. */
+  afterTaxPortfolio: number;
+}
 
-  const finalData = data.map(d => ({
-    ...d,
-    crownNestEggTarget: crownNestEgg
-  }));
+/**
+ * Convert accumulated wealth and any pension into after-tax retirement income.
+ *
+ * Pension and RRIF withdrawals are taxable; TFSA and (approximately)
+ * non-registered withdrawals are not. Comparing after-tax income is the only
+ * way a DB pension, an RRSP and a TFSA can be put on the same footing.
+ */
+export function retirementOutcome(
+  accounts: Accounts,
+  pensionIncome: number,
+  withdrawalRate: number,
+): RetirementOutcome {
+  const portfolio = accounts.rrsp + accounts.tfsa + accounts.taxable;
 
-  const crownLifetimePension = crownPension * 25;
-  const lsbLifetimePension = lsbPension * 25;
+  const taxableDraw = accounts.rrsp * withdrawalRate;
+  const taxFreeDraw = (accounts.tfsa + accounts.taxable) * withdrawalRate;
 
-  const totalSanityTax = runningSanityTax;
-  const finalBlLifetimeValue = totalBlNet + (bigLawPortfolio - totalBlSaved) - totalSanityTax;
+  const taxableIncome = pensionIncome + taxableDraw;
+  const rate = retirementTaxRate(taxableIncome);
+  const afterTaxIncome = taxableIncome * (1 - rate) + taxFreeDraw;
 
   return {
-    data: finalData,
-    crownPension,
-    lsbPension,
-    crownNestEgg,
-    lsbNestEgg,
-    finalBigLawPortfolio: bigLawPortfolio,
-    totalCrownNet,
-    totalLsbNet,
-    totalBlNet,
-    totalBlSaved,
-    crownLifetimePension,
-    lsbLifetimePension,
-    totalSanityTax,
-    finalBlLifetimeValue
+    portfolio,
+    accounts: { ...accounts },
+    pensionIncome,
+    grossIncome: taxableIncome + taxFreeDraw,
+    afterTaxIncome,
+    afterTaxPortfolio: accounts.rrsp * (1 - rate) + accounts.tfsa + accounts.taxable,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Top level
+// ---------------------------------------------------------------------------
+
+export interface ModelInputs {
+  years: number;
+  crownCeiling: Level;
+  legalCeiling: Level;
+  savingsRate: number;
+  marketReturn: number;
+  taxableDrag: number;
+  partnerTarget: number;
+  partnerYear: number;
+  /** Probability of actually making partner, 0-1. */
+  partnerProbability: number;
+  startAge: number;
+  indexationShare: number;
+  inflationRate: number;
+  retirementYears: number;
+  sanityTaxAmount: number;
+  sanityTaxType: 'fixed' | 'percentage';
+}
+
+export interface PathSummary {
+  key: string;
+  label: string;
+  yearly: PathYear[];
+  totalNetCash: number;
+  totalSaved: number;
+  totalTax: number;
+  retirement: RetirementOutcome;
+  pension?: PensionResult;
+}
+
+export interface BigLawExpected {
+  afterTaxIncome: number;
+  portfolio: number;
+  afterTaxPortfolio: number;
+  totalNetCash: number;
+  totalSanityTax: number;
+}
+
+export interface ModelResult {
+  /** Row per year, merged across all paths, for charting. */
+  data: Array<Record<string, number>>;
+  crown: PathSummary;
+  legal: PathSummary;
+  bigLawPartner: PathSummary;
+  bigLawNoPartner: PathSummary;
+  /** Probability-weighted blend of the two Big Law branches. */
+  bigLawExpected: BigLawExpected;
+  retirementAge: number;
+  totalSanityTaxPartner: number;
+  totalSanityTaxNoPartner: number;
+  /** Portfolio needed to match each public path's after-tax retirement income. */
+  crownTargetPortfolio: number;
+  legalTargetPortfolio: number;
+}
+
+function sanityTaxTotal(inputs: ModelInputs, yearly: PathYear[]): number {
+  return yearly.reduce(
+    (sum, y) =>
+      sum +
+      (inputs.sanityTaxType === 'percentage'
+        ? y.gross * (inputs.sanityTaxAmount / 100)
+        : inputs.sanityTaxAmount),
+    0,
+  );
+}
+
+export function runModel(inputs: ModelInputs): ModelResult {
+  const {
+    years,
+    crownCeiling,
+    legalCeiling,
+    savingsRate,
+    marketReturn,
+    taxableDrag,
+    partnerTarget,
+    partnerYear,
+    partnerProbability,
+    startAge,
+    indexationShare,
+    inflationRate,
+    retirementYears,
+  } = inputs;
+
+  const retirementAge = startAge + years;
+
+  const common = { years, savingsRate, realReturn: marketReturn, taxableDrag };
+
+  const crownPath = simulatePath({
+    ...common,
+    salaryFor: (y) => getCrownSalary(y, crownCeiling),
+    hasPension: true,
+  });
+  const legalPath = simulatePath({
+    ...common,
+    salaryFor: (y) => getLegalCounselSalary(y, legalCeiling),
+    hasPension: true,
+  });
+  const partnerPath = simulatePath({
+    ...common,
+    salaryFor: (y) => getBigLawSalary(y, partnerTarget, partnerYear, true),
+    hasPension: false,
+  });
+  const noPartnerPath = simulatePath({
+    ...common,
+    salaryFor: (y) => getBigLawSalary(y, partnerTarget, partnerYear, false),
+    hasPension: false,
+  });
+
+  const pensionCommon = {
+    yearsOfService: years,
+    startAge,
+    retirementAge,
+    indexationShare,
+    inflationRate,
+    retirementYears,
+  };
+
+  const crownPension = calculatePension({
+    ...pensionCommon,
+    salaryHistory: crownPath.salaryHistory,
+  });
+  const legalPension = calculatePension({
+    ...pensionCommon,
+    salaryHistory: legalPath.salaryHistory,
+  });
+
+  const crownRetirement = retirementOutcome(
+    crownPath.accounts,
+    crownPension.averageRealAnnual,
+    SAFE_WITHDRAWAL_RATE,
+  );
+  const legalRetirement = retirementOutcome(
+    legalPath.accounts,
+    legalPension.averageRealAnnual,
+    SAFE_WITHDRAWAL_RATE,
+  );
+  const partnerRetirement = retirementOutcome(partnerPath.accounts, 0, SAFE_WITHDRAWAL_RATE);
+  const noPartnerRetirement = retirementOutcome(noPartnerPath.accounts, 0, SAFE_WITHDRAWAL_RATE);
+
+  const totalSanityTaxPartner = sanityTaxTotal(inputs, partnerPath.yearly);
+  const totalSanityTaxNoPartner = sanityTaxTotal(inputs, noPartnerPath.yearly);
+
+  const p = Math.min(1, Math.max(0, partnerProbability));
+  const blend = (a: number, b: number) => p * a + (1 - p) * b;
+
+  const bigLawExpected: BigLawExpected = {
+    afterTaxIncome: blend(partnerRetirement.afterTaxIncome, noPartnerRetirement.afterTaxIncome),
+    portfolio: blend(partnerRetirement.portfolio, noPartnerRetirement.portfolio),
+    afterTaxPortfolio: blend(
+      partnerRetirement.afterTaxPortfolio,
+      noPartnerRetirement.afterTaxPortfolio,
+    ),
+    totalNetCash: blend(partnerPath.totalNetCash, noPartnerPath.totalNetCash),
+    totalSanityTax: blend(totalSanityTaxPartner, totalSanityTaxNoPartner),
+  };
+
+  /**
+   * The capital a portfolio-only path needs to produce the same after-tax
+   * retirement income as a pensioned path. Because the comparison portfolio is
+   * a mix of registered and unregistered money, the target is expressed on the
+   * same after-tax basis rather than as a naive 25x the gross pension.
+   */
+  const targetPortfolio = (afterTaxIncome: number) => afterTaxIncome / SAFE_WITHDRAWAL_RATE;
+
+  const data: Array<Record<string, number>> = [];
+  for (let i = 0; i < years; i++) {
+    const c = crownPath.yearly[i];
+    const l = legalPath.yearly[i];
+    const bp = partnerPath.yearly[i];
+    const bn = noPartnerPath.yearly[i];
+
+    data.push({
+      year: i + 1,
+      crownGross: c.gross,
+      legalGross: l.gross,
+      partnerGross: bp.gross,
+      noPartnerGross: bn.gross,
+      expectedBlGross: blend(bp.gross, bn.gross),
+      crownNet: c.netCash,
+      legalNet: l.netCash,
+      partnerNet: bp.netCash,
+      noPartnerNet: bn.netCash,
+      expectedBlNet: blend(bp.netCash, bn.netCash),
+      crownTax: c.tax,
+      legalTax: l.tax,
+      partnerTax: bp.tax,
+      noPartnerTax: bn.tax,
+      crownPensionContrib: c.pensionContribution,
+      legalPensionContrib: l.pensionContribution,
+      crownCppEi: c.cppEi,
+      legalCppEi: l.cppEi,
+      partnerCppEi: bp.cppEi,
+      crownPortfolio: c.portfolio,
+      legalPortfolio: l.portfolio,
+      partnerPortfolio: bp.portfolio,
+      noPartnerPortfolio: bn.portfolio,
+      expectedBlPortfolio: blend(bp.portfolio, bn.portfolio),
+      crownCumulativeNet: c.cumulativeNetCash,
+      legalCumulativeNet: l.cumulativeNetCash,
+      partnerCumulativeNet: bp.cumulativeNetCash,
+      expectedBlCumulativeNet: blend(bp.cumulativeNetCash, bn.cumulativeNetCash),
+    });
+  }
+
+  const summary = (
+    key: string,
+    label: string,
+    path: PathResult,
+    retirement: RetirementOutcome,
+    pension?: PensionResult,
+  ): PathSummary => ({
+    key,
+    label,
+    yearly: path.yearly,
+    totalNetCash: path.totalNetCash,
+    totalSaved: path.totalSaved,
+    totalTax: path.totalTax,
+    retirement,
+    pension,
+  });
+
+  return {
+    data,
+    crown: summary('crown', 'Crown Counsel', crownPath, crownRetirement, crownPension),
+    legal: summary('legal', 'Legal Counsel (LSB)', legalPath, legalRetirement, legalPension),
+    bigLawPartner: summary('partner', 'Big Law (partner)', partnerPath, partnerRetirement),
+    bigLawNoPartner: summary(
+      'noPartner',
+      'Big Law (never partner)',
+      noPartnerPath,
+      noPartnerRetirement,
+    ),
+    bigLawExpected,
+    retirementAge,
+    totalSanityTaxPartner,
+    totalSanityTaxNoPartner,
+    crownTargetPortfolio: targetPortfolio(crownRetirement.afterTaxIncome),
+    legalTargetPortfolio: targetPortfolio(legalRetirement.afterTaxIncome),
   };
 }
