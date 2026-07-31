@@ -57,7 +57,19 @@ never makes partner — blended by an explicit probability. Partnership is the
 single largest driver of the result, so treating it as certain answers a
 question nobody is actually asking.
 
-**Savings.** All three paths save at the same rate into real account types.
+**Savings.** Voluntary savings rates are set separately for the public sector
+and Big Law, because the pension changes savings *behaviour*, not just savings
+capacity: a PSPP member already has 8.5% of gross going into a defined benefit
+before deciding anything, while someone with no pension is doing all of their
+retirement saving voluntarily. Crown and legal counsel share one rate — both
+are PSPP members on identical contribution and accrual terms.
+
+Because the two sliders sit on different bases, the app also reports each
+path's **effective savings rate as a share of gross**, folding the pension
+contribution in. That comparison is not intuitive: at the default 10% public /
+20% Big Law, Crown is committing 14.8% of gross versus Big Law's 13.0%, since
+20% of *net* is a much smaller share of gross once tax takes its cut.
+
 Contributions go to an RRSP first, then a TFSA, then a non-registered account.
 Public-sector members have almost no RRSP room because the pension adjustment
 consumes it; Big Law fills the RRSP and reinvests the refund. Registered money

@@ -214,7 +214,10 @@ export default function App() {
   const [startAge, setStartAge] = useState(27);
   const [crownCeiling, setCrownCeiling] = useState<Level>('L3');
   const [legalCeiling, setLegalCeiling] = useState<Level>('L3');
-  const [savingsRate, setSavingsRate] = useState(0.2);
+  // Defaults differ deliberately: the public paths already have 8.5% of gross
+  // going into the pension before any voluntary saving happens.
+  const [publicSavingsRate, setPublicSavingsRate] = useState(0.1);
+  const [bigLawSavingsRate, setBigLawSavingsRate] = useState(0.2);
   const [marketReturn, setMarketReturn] = useState(0.05);
   const [taxableDrag, setTaxableDrag] = useState(0.25);
   const [partnerTarget, setPartnerTarget] = useState(600000);
@@ -231,7 +234,8 @@ export default function App() {
       years,
       crownCeiling,
       legalCeiling,
-      savingsRate,
+      publicSavingsRate,
+      bigLawSavingsRate,
       marketReturn,
       taxableDrag,
       partnerTarget,
@@ -249,7 +253,8 @@ export default function App() {
     years,
     crownCeiling,
     legalCeiling,
-    savingsRate,
+    publicSavingsRate,
+    bigLawSavingsRate,
     marketReturn,
     taxableDrag,
     partnerTarget,
@@ -425,14 +430,28 @@ export default function App() {
             <div className="pt-2 border-t border-slate-100 space-y-5">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Savings</p>
               <Slider
-                label="Savings rate (all paths)"
-                value={`${(savingsRate * 100).toFixed(0)}%`}
+                label="Public sector savings rate"
+                value={`${(publicSavingsRate * 100).toFixed(0)}%`}
                 min={0}
                 max={0.5}
                 step={0.01}
-                current={savingsRate}
-                onChange={setSavingsRate}
-                hint="Share of net income invested. Applied to Crown and LSB too: the public paths used to earn nothing on any surplus, which handed the comparison to Big Law."
+                current={publicSavingsRate}
+                onChange={setPublicSavingsRate}
+                hint={`Voluntary, on top of the 8.5% pension contribution. Crown and LSB share this rate: both are PSPP members on identical terms. Total for Crown including the pension: ${(
+                  crown.effectiveSavingsRateOfGross * 100
+                ).toFixed(1)}% of gross.`}
+              />
+              <Slider
+                label="Big Law savings rate"
+                value={`${(bigLawSavingsRate * 100).toFixed(0)}%`}
+                min={0}
+                max={0.5}
+                step={0.01}
+                current={bigLawSavingsRate}
+                onChange={setBigLawSavingsRate}
+                hint={`No pension behind it, so all retirement saving is voluntary. Total on the partner track: ${(
+                  bigLawPartner.effectiveSavingsRateOfGross * 100
+                ).toFixed(1)}% of gross.`}
               />
               <Slider
                 label="Real market return"
@@ -915,12 +934,16 @@ export default function App() {
                 plan&rsquo;s unreduced date carries an estimated 5%-per-year reduction.
               </p>
               <p>
-                <strong>Savings.</strong> All three paths save at the same rate. Contributions go to
-                an RRSP first, then a TFSA, then a non-registered account. Public-sector members
-                have almost no RRSP room because the pension adjustment consumes it, so their
-                savings land in the TFSA and non-registered accounts; Big Law fills the RRSP and
-                reinvests the refund. Registered money is taxed on withdrawal, which is why the
-                comparison is made on after-tax income rather than raw balances.
+                <strong>Savings.</strong> The public sector and Big Law have separate voluntary
+                savings rates, because the pension changes savings behaviour and not just savings
+                capacity: a PSPP member already has 8.5% of gross going into a defined benefit
+                before deciding anything. The two sliders sit on different bases, so each path also
+                reports its effective rate as a share of gross with the pension folded in.
+                Contributions go to an RRSP first, then a TFSA, then a non-registered account.
+                Public-sector members have almost no RRSP room because the pension adjustment
+                consumes it, so their savings land in the TFSA and non-registered accounts; Big Law
+                fills the RRSP and reinvests the refund. Registered money is taxed on withdrawal,
+                which is why the comparison is made on after-tax income rather than raw balances.
               </p>
               <p>
                 <strong>Known limits.</strong> No CPP or OAS retirement benefit is credited to any

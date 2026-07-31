@@ -161,6 +161,8 @@ interface PathResult {
   totalNetCash: number;
   totalSaved: number;
   totalTax: number;
+  totalGross: number;
+  totalPensionContributions: number;
 }
 
 function simulatePath(params: PathParams): PathResult {
@@ -173,6 +175,8 @@ function simulatePath(params: PathParams): PathResult {
   let totalNetCash = 0;
   let totalSaved = 0;
   let totalTax = 0;
+  let totalGross = 0;
+  let totalPensionContributions = 0;
 
   for (let year = 1; year <= years; year++) {
     const gross = salaryFor(year);
@@ -229,6 +233,8 @@ function simulatePath(params: PathParams): PathResult {
     totalNetCash += netCash;
     totalSaved += saved;
     totalTax += taxAfterRrsp;
+    totalGross += gross;
+    totalPensionContributions += pensionContribution;
 
     yearly.push({
       year,
@@ -245,7 +251,16 @@ function simulatePath(params: PathParams): PathResult {
     });
   }
 
-  return { yearly, accounts, salaryHistory, totalNetCash, totalSaved, totalTax };
+  return {
+    yearly,
+    accounts,
+    salaryHistory,
+    totalNetCash,
+    totalSaved,
+    totalTax,
+    totalGross,
+    totalPensionContributions,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -305,7 +320,19 @@ export interface ModelInputs {
   years: number;
   crownCeiling: Level;
   legalCeiling: Level;
-  savingsRate: number;
+  /**
+   * Voluntary savings rates are set separately per track, because the pension
+   * changes savings behaviour rather than just savings capacity. A PSPP member
+   * already has 8.5% of gross going into a defined benefit before they decide
+   * anything; someone with no pension is doing all of their own retirement
+   * saving voluntarily. Forcing both to the same voluntary rate assumes away
+   * the behavioural difference the pension exists to create.
+   *
+   * Crown and legal counsel share one rate: both are PSPP members on identical
+   * contribution and accrual terms, so nothing distinguishes their saving.
+   */
+  publicSavingsRate: number;
+  bigLawSavingsRate: number;
   marketReturn: number;
   taxableDrag: number;
   partnerTarget: number;
@@ -327,6 +354,14 @@ export interface PathSummary {
   totalNetCash: number;
   totalSaved: number;
   totalTax: number;
+  /**
+   * Everything set aside for retirement as a share of gross pay: voluntary
+   * savings plus, for the pensioned paths, the 8.5% member contribution. This
+   * is the number that makes the two savings sliders comparable -- a 10%
+   * voluntary rate on top of a pension is not the same commitment as 10% with
+   * no pension behind it.
+   */
+  effectiveSavingsRateOfGross: number;
   retirement: RetirementOutcome;
   pension?: PensionResult;
 }
@@ -372,7 +407,8 @@ export function runModel(inputs: ModelInputs): ModelResult {
     years,
     crownCeiling,
     legalCeiling,
-    savingsRate,
+    publicSavingsRate,
+    bigLawSavingsRate,
     marketReturn,
     taxableDrag,
     partnerTarget,
@@ -386,27 +422,25 @@ export function runModel(inputs: ModelInputs): ModelResult {
 
   const retirementAge = startAge + years;
 
-  const common = { years, savingsRate, realReturn: marketReturn, taxableDrag };
+  const common = { years, realReturn: marketReturn, taxableDrag };
+  const publicCommon = { ...common, savingsRate: publicSavingsRate, hasPension: true };
+  const bigLawCommon = { ...common, savingsRate: bigLawSavingsRate, hasPension: false };
 
   const crownPath = simulatePath({
-    ...common,
+    ...publicCommon,
     salaryFor: (y) => getCrownSalary(y, crownCeiling),
-    hasPension: true,
   });
   const legalPath = simulatePath({
-    ...common,
+    ...publicCommon,
     salaryFor: (y) => getLegalCounselSalary(y, legalCeiling),
-    hasPension: true,
   });
   const partnerPath = simulatePath({
-    ...common,
+    ...bigLawCommon,
     salaryFor: (y) => getBigLawSalary(y, partnerTarget, partnerYear, true),
-    hasPension: false,
   });
   const noPartnerPath = simulatePath({
-    ...common,
+    ...bigLawCommon,
     salaryFor: (y) => getBigLawSalary(y, partnerTarget, partnerYear, false),
-    hasPension: false,
   });
 
   const pensionCommon = {
@@ -518,6 +552,10 @@ export function runModel(inputs: ModelInputs): ModelResult {
     totalNetCash: path.totalNetCash,
     totalSaved: path.totalSaved,
     totalTax: path.totalTax,
+    effectiveSavingsRateOfGross:
+      path.totalGross > 0
+        ? (path.totalSaved + path.totalPensionContributions) / path.totalGross
+        : 0,
     retirement,
     pension,
   });

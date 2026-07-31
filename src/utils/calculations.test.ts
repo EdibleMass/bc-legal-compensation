@@ -18,7 +18,8 @@ const defaults: ModelInputs = {
   years: 25,
   crownCeiling: 'L3',
   legalCeiling: 'L3',
-  savingsRate: 0.2,
+  publicSavingsRate: 0.1,
+  bigLawSavingsRate: 0.2,
   marketReturn: 0.05,
   taxableDrag: 0.25,
   partnerTarget: 600000,
@@ -155,11 +156,55 @@ describe('runModel', () => {
     expect(result.crown.retirement.portfolio).toBeGreaterThan(0);
     expect(result.legal.retirement.portfolio).toBeGreaterThan(0);
 
-    const noSaving = runModel({ ...defaults, savingsRate: 0 });
+    const noSaving = runModel({ ...defaults, publicSavingsRate: 0, bigLawSavingsRate: 0 });
     expect(noSaving.crown.retirement.portfolio).toBe(0);
     expect(result.crown.retirement.afterTaxIncome).toBeGreaterThan(
       noSaving.crown.retirement.afterTaxIncome,
     );
+  });
+
+  it('drives each track from its own savings rate', () => {
+    const base = runModel(defaults);
+    const publicSaves = runModel({ ...defaults, publicSavingsRate: 0.25 });
+    const bigLawSaves = runModel({ ...defaults, bigLawSavingsRate: 0.35 });
+
+    // Raising the public rate moves the public paths and leaves Big Law alone.
+    expect(publicSaves.crown.retirement.portfolio).toBeGreaterThan(
+      base.crown.retirement.portfolio,
+    );
+    expect(publicSaves.legal.retirement.portfolio).toBeGreaterThan(
+      base.legal.retirement.portfolio,
+    );
+    expect(publicSaves.bigLawPartner.retirement.portfolio).toBeCloseTo(
+      base.bigLawPartner.retirement.portfolio,
+      6,
+    );
+
+    // And vice versa.
+    expect(bigLawSaves.bigLawPartner.retirement.portfolio).toBeGreaterThan(
+      base.bigLawPartner.retirement.portfolio,
+    );
+    expect(bigLawSaves.crown.retirement.portfolio).toBeCloseTo(
+      base.crown.retirement.portfolio,
+      6,
+    );
+  });
+
+  it('counts the pension contribution in the effective savings rate', () => {
+    const result = runModel(defaults);
+    // Crown saves 10% of net voluntarily but also contributes 8.5% of gross to
+    // the pension, so the real commitment is well above the slider value.
+    expect(result.crown.effectiveSavingsRateOfGross).toBeGreaterThan(0.085);
+    expect(result.crown.effectiveSavingsRateOfGross).toBeGreaterThan(defaults.publicSavingsRate);
+
+    // Big Law has no pension, so its effective rate is voluntary saving alone
+    // and stays below the share of gross the slider takes out of net pay.
+    expect(result.bigLawPartner.effectiveSavingsRateOfGross).toBeLessThan(
+      defaults.bigLawSavingsRate,
+    );
+
+    const noPublicSaving = runModel({ ...defaults, publicSavingsRate: 0 });
+    expect(noPublicSaving.crown.effectiveSavingsRateOfGross).toBeCloseTo(0.085, 6);
   });
 
   it('routes pensioned savings away from the RRSP via the pension adjustment', () => {
